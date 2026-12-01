@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.artifacts/
+build/
+dist/
+outputs/
+/logs/
+MUJOCO_LOG.TXT
+
+# 本地测试文件与产物
+/tests/
+
+# 本地工作文档及配图
+/docs/work/
+/docs/go2_supermimic.md
