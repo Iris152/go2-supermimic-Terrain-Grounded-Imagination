@@ -22,11 +22,22 @@ class ImaginedData:
     discounted_reward: Tensor
     bootstrap: Tensor
     survivals: Tensor
+    policy_gradient_cuts: Tensor
+
+
+def event_gated_return(rewards, failures, values, cuts, gamma):
+    """门控事件保留本步奖励和下一状态价值的梯度，并截断更远的想象回报。"""
+    tail = values[:, -1]
+    for step in reversed(range(rewards.shape[1])):
+        continuation = torch.where(cuts[:, step] > 0, values[:, step + 1], tail)
+        tail = rewards[:, step] + gamma * (1 - failures[:, step]) * continuation
+    return tail
 
 
 class Imagination:
     def __init__(self, task, actor, model, critic, config):
         self.task, self.actor, self.model, self.critic, self.config = task, actor, model, critic, config
+        self.event_gated_return = task.event_gated_return
         self.step = (torch.compile(self._step, backend=config.compile_backend, dynamic=False)
                      if config.compile_imagination else self._step)
         self._return_kernel = (compile_kernel(self._lambda_returns, config.compile_backend)
@@ -34,8 +45,11 @@ class Imagination:
 
     def _step(self, state: TaskState, history: Tensor):
         action = self.actor(history)
-        with torch.no_grad():
+        if self.event_gated_return:
             features = self.task.privileged(state)
+        else:
+            with torch.no_grad():
+                features = self.task.privileged(state)
         predicted = self.model(state, action)
         failure = self.task.soft_termination(predicted)
         reward = self.task.reward(state, action, predicted, failure)
@@ -47,22 +61,35 @@ class Imagination:
         state, history = seed.state, seed.history
         survival = torch.ones(history.shape[0], device=history.device)
         discounted = torch.zeros_like(survival)
-        rewards, failures, features, survivals = [], [], [], []
+        rewards, failures, features, survivals, cuts = [], [], [], [], []
         for step in range(cfg.horizon):
             survivals.append(survival)
+            previous_state = state
             state, history, reward, failure, feature = self.step(state, history)
             discounted = discounted + cfg.gamma ** step * survival * reward
             survival = survival * (1 - failure)
-            rewards.append(reward.detach())
-            failures.append(failure.detach())
-            features.append(feature.detach())
+            rewards.append(reward)
+            failures.append(failure)
+            features.append(feature)
+            if self.event_gated_return:
+                cuts.append(self.task.policy_gradient_cut(previous_state, state))
         endpoint = self.task.privileged(state)
-        bootstrap = cfg.gamma ** cfg.horizon * survival * self.critic(endpoint)
-        features.append(endpoint.detach())
+        features.append(endpoint)
         survivals.append(survival)
-        return ImaginedData(discounted + bootstrap, torch.stack(rewards, dim=1), torch.stack(failures, dim=1),
-                            torch.stack(features, dim=1), survival, discounted, bootstrap,
-                            torch.stack(survivals, dim=1).detach())
+        features = torch.stack(features, dim=1)
+        rewards, failures = torch.stack(rewards, dim=1), torch.stack(failures, dim=1)
+        if self.event_gated_return:
+            policy_gradient_cuts = torch.stack(cuts, dim=1)
+            values = self.critic(features)
+            objective = event_gated_return(rewards, failures, values, policy_gradient_cuts, cfg.gamma)
+            bootstrap = objective - discounted
+        else:
+            policy_gradient_cuts = torch.zeros_like(rewards)
+            bootstrap = cfg.gamma ** cfg.horizon * survival * self.critic(endpoint)
+            objective = discounted + bootstrap
+        return ImaginedData(objective, rewards.detach(), failures.detach(), features.detach(), survival, discounted,
+                            bootstrap,
+                            torch.stack(survivals, dim=1).detach(), policy_gradient_cuts)
 
     @torch.no_grad()
     def lambda_returns(self, data: ImaginedData) -> Tensor:

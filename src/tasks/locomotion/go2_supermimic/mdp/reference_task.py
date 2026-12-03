@@ -16,10 +16,11 @@ from .reference_rewards import reference_reward_terms
 from .commands import advance_commands, heading_command, sample_commands
 from .gait_rewards import gait_phase
 from .reference_kinematics import Go2Kinematics
+from .grounded_geometry import Go2GroundedGeometry
 from .reference_rotations import mat_to_quat, mv3, quat_to_mat
 from .structured_dynamics import ResidualDynamics
 from .reference_state import (
-    ANGULAR_BODY, AUXILIARY, CONTACT_FOUND, CONTEXT_COM, FEET, FORCE_PHYSICAL_DIM, GENERALIZED_DELTA_DIM,
+    ANGULAR_BODY, AUXILIARY, BODY_CONTACT_FORCE, CONTACT_FOUND, CONTEXT_COM, FEET, FORCE_PHYSICAL_DIM, GENERALIZED_DELTA_DIM,
     GRAVITY, HEIGHT, JOINT_ACCELERATION, JOINT_OFFSET, MODEL_CONTACT,
     JOINT_VELOCITY, LEGACY_PHYSICAL_DIM, LEG_PHYSICAL_DIM, PHYSICAL_DIM, POSE,
     ROBOT_STATE, VELOCITY_HEADING, body_planar_velocity, body_vertical_velocity, tracking_velocity, yaw_rotate_inverse,
@@ -39,6 +40,8 @@ class Go2ReferenceTaskModel:
 
     def __init__(self, cfg, default_joint_pos: Tensor, joint_limits: Tensor, surface, device="cpu"):
         self.cfg = deepcopy(cfg)
+        self.event_gated_return = (cfg.experiment.grounded_world_model
+                                   and cfg.experiment.unsupported_event_threshold < 1.0)
         self.device = torch.device(device)
         self.surface = surface
         self.dt = cfg.sim.timestep * cfg.control.decimation
@@ -49,11 +52,18 @@ class Go2ReferenceTaskModel:
         self.force_rewards = cfg.env.num_critic_obs in (258, 259, 262)
         self.physical_dim = (PHYSICAL_DIM if self.him_rewards else LEG_PHYSICAL_DIM if self.leg_collision else
                              FORCE_PHYSICAL_DIM if self.force_rewards else LEGACY_PHYSICAL_DIM)
+        if cfg.experiment.grounded_world_model:
+            self.physical_dim = BODY_CONTACT_FORCE.stop
         self.auxiliary = slice(AUXILIARY.start, self.physical_dim)
         self.root_quat = slice(self.physical_dim, self.physical_dim + 4)
-        self.model_input_dim = self.physical_dim + 114
         self.dynamics = ResidualDynamics(self.dt, cfg.control.decimation)
         self.kinematics = Go2Kinematics(device=self.device)
+        self.grounded_geometry = (Go2GroundedGeometry(surface, self.kinematics, self.device, cfg.experiment)
+                                  if cfg.experiment.grounded_world_model else None)
+        self.geometry_feature_dim = (Go2GroundedGeometry.FEATURE_DIM if cfg.experiment.grounded_world_model else 0)
+        self.body_contact_force_dim = BODY_CONTACT_FORCE.stop - BODY_CONTACT_FORCE.start if cfg.experiment.grounded_world_model else 0
+        self.model_input_dim = self.physical_dim + 114 + self.geometry_feature_dim
+        self.critic_feature_dim = cfg.env.num_critic_obs + self.geometry_feature_dim + self.body_contact_force_dim
         self.observation_term_dims = type(self).observation_term_dims + ((2,) if cfg.experiment.actor_phase else ())
         self.default_joint_pos = torch.as_tensor(default_joint_pos, device=self.device, dtype=torch.float32).clone()
         self.joint_limits = torch.as_tensor(joint_limits, device=self.device, dtype=torch.float32).clone()
@@ -92,14 +102,24 @@ class Go2ReferenceTaskModel:
         self.semantic_hash = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         version = "v7" if self.him_rewards else "v6" if self.leg_collision else "v5" if self.force_rewards else "v4"
         self.spec = AlgorithmSpec(self.physical_dim + 4, self.physical_dim - 45, 12, sum(self.observation_term_dims),
-                                  cfg.env.num_critic_obs, 26, MEMORY_DIM, 3,
+                                  self.critic_feature_dim, 26, MEMORY_DIM, 3,
                                   f"go2_reference_velocity_{version}_residual_fk_v1:" + self.semantic_hash,
                                   model_id="supermimic_moe_velocity_v1")
 
     def _semantic_config(self) -> dict:
         """以当前任务配置建立语义指纹，运行时预算不改变任务定义。"""
         config = self.cfg.to_dict()
+        if not self.cfg.experiment.grounded_world_model:
+            for name in ("grounded_world_model", "contact_gate_distance", "contact_gate_softness",
+                         "contact_friction", "contact_force_scale", "unsupported_event_threshold"):
+                config["experiment"].pop(name)
+        for name in ("grounded_foot_scan", "grounded_geometry_features", "grounded_contact_forces",
+                     "grounded_dynamic_query"):
+            if not self.cfg.experiment.grounded_world_model or config["experiment"][name]:
+                config["experiment"].pop(name)
         config["runner"] = {name: value for name, value in config["runner"].items() if name not in RUNNER_RUNTIME_FIELDS}
+        if not self.cfg.algo.freeze_actor_observation_stats:
+            config["algo"].pop("freeze_actor_observation_stats")
         # 优化器类型在算法恢复边界核对，不改变旧策略的任务／部署语义。
         for name in ("actor_optimizer", "wm_optimizer", "muon_weight_decay"):
             config["algo"].pop(name)
@@ -120,6 +140,17 @@ class Go2ReferenceTaskModel:
         self.hip_ids = torch.as_tensor(hip_ids, dtype=torch.long, device=self.device)
         self.knee_ids = torch.as_tensor(knee_ids, dtype=torch.long, device=self.device)
         self.foot_ids = torch.as_tensor(foot_ids, dtype=torch.long, device=self.device)
+        if self.cfg.experiment.grounded_world_model:
+            names = env.scene["grounded_body_contact"].primary_names
+            groups = []
+            for name in names:
+                part = name.rsplit("/", 1)[-1]
+                if part.startswith(("base", "head")):
+                    groups.append(12)
+                else:
+                    leg = FOOT_NAMES.index(part[:2])
+                    groups.append(4 + leg if "_calf_" in part else 8 + leg)
+            self.grounded_force_groups = torch.tensor(groups, dtype=torch.long, device=self.device)
 
     def read_physical(self, env) -> Tensor:
         """读取最后forward后的瞬时量；腿部历史力取最大模以保留来源any语义。"""
@@ -130,19 +161,28 @@ class Go2ReferenceTaskModel:
                  data.site_pos_w[:, self.foot_ids])
         relative = [yaw_rotate_inverse(points - position[:, None], yaw[:, None]).flatten(1) for points in limbs]
         height = position[:, 2:3] - self.surface_height(position[:, :2]).unsqueeze(-1)
-        forces = (sensor.force.flatten(1), data.actuator_force) if self.force_rewards else ()
+        force_direction = -1 if self.cfg.experiment.grounded_world_model else 1
+        forces = (force_direction * sensor.force.flatten(1), data.actuator_force) if self.force_rewards else ()
         leg_force = ()
         if self.leg_collision:
             history = env.scene["leg_ground_contact"].data.force_history
             leg_force = (history.norm(dim=-1).amax(dim=(1, 2)).unsqueeze(-1),)
         # heading旋转保持角动量平方和，避免模型在缺少绝对yaw输入时预测世界向量。
         momentum = (yaw_rotate_inverse(env.scene["robot/root_angmom"].data, yaw),) if self.him_rewards else ()
+        grounded_forces = ()
+        if self.cfg.experiment.grounded_world_model:
+            # netforce以机器人为主对象，读取的是机器人施加到地形的力。
+            body_force = -env.scene["grounded_body_contact"].data.force
+            grounded_forces = (torch.stack([
+                body_force[:, self.grounded_force_groups == group].sum(1)
+                for group in range(4, Go2GroundedGeometry.BODY_GROUPS)
+            ], 1).flatten(1),)
         physical = torch.cat((height, data.projected_gravity_b,
                               yaw_rotate_inverse(data.root_link_lin_vel_w, yaw), data.root_link_ang_vel_b,
                               data.joint_pos - data.default_joint_pos, data.joint_vel, *relative,
                               position[:, :2], yaw.unsqueeze(-1), data.joint_acc,
                               data.site_lin_vel_w[:, self.foot_ids, :2].flatten(1),
-                              (sensor.found > 0).to(position.dtype), *forces, *leg_force, *momentum,
+                              (sensor.found > 0).to(position.dtype), *forces, *leg_force, *momentum, *grounded_forces,
                               data.root_link_quat_w), -1)
         return physical
 
@@ -184,15 +224,29 @@ class Go2ReferenceTaskModel:
                           state.context[:, CONTEXT_ENCODER_BIAS]), -1)
 
     def model_input(self, state: TaskState, action: Tensor) -> Tensor:
-        return torch.cat((self.physical_features(state), action, state.memory[:, PREVIOUS_ACTION],
-                          self.simulation_context(state), self.terrain_scan(state)), -1)
+        geometry = (self.grounded_geometry.query(self, state)
+                    if self.cfg.experiment.grounded_world_model else None)
+        return self.model_input_with_geometry(state, action, geometry)
+
+    def model_input_with_geometry(self, state: TaskState, action: Tensor, geometry, *, scan=None) -> Tensor:
+        inputs = (self.physical_features(state), action, state.memory[:, PREVIOUS_ACTION],
+                  self.simulation_context(state), self.terrain_scan(state) if scan is None else scan)
+        if self.cfg.experiment.grounded_world_model:
+            inputs = (*inputs, geometry["features"])
+        return torch.cat(inputs, -1)
 
     def supervised_model_input(self, state: TaskState, action: Tensor, recorded: TaskState) -> Tensor:
-        """参考监督使用记录pose处的地形relief，加上自回归预测的机身高度。"""
+        """grounded监督按自回归预测位姿查询场；基线沿用记录位姿处的地形relief。"""
+        if self.cfg.experiment.grounded_world_model and self.cfg.experiment.grounded_dynamic_query:
+            return self.model_input(state, action)
+        return self.model_input_at_recorded_pose(state, action, recorded)
+
+    def model_input_at_recorded_pose(self, state, action, recorded):
         recorded_relief = (self.terrain_scan(recorded) - recorded.physical[:, HEIGHT]).half().float()
         scan = recorded_relief + state.physical[:, HEIGHT]
-        return torch.cat((self.physical_features(state), action, state.memory[:, PREVIOUS_ACTION],
-                          self.simulation_context(state), scan), -1)
+        geometry = (self.grounded_geometry.query(self, recorded)
+                    if self.cfg.experiment.grounded_world_model else None)
+        return self.model_input_with_geometry(state, action, geometry, scan=scan)
 
     def privileged(self, state: TaskState) -> Tensor:
         phase = 2 * torch.pi * gait_phase(state, self.dt, self.cfg.reward.gait.period)
@@ -204,9 +258,20 @@ class Go2ReferenceTaskModel:
                                    state.memory[:, COMMAND_OVERRIDE, None], state.memory[:, PREVIOUS_PREVIOUS_ACTION]), -1)
         # 来源critic的relief不对位置／航向求导，但机身高度仍属于价值导数。
         scan = state.physical[:, HEIGHT] + (self.terrain_scan(state) - state.physical[:, HEIGHT]).detach()
-        return torch.cat((self.physical_features(state), state.memory[:, PREVIOUS_ACTION], state.command,
-                          state.memory[:, COMMAND_TIMER, None], scan,
-                          self.simulation_context(state), task_features), -1)
+        features = (self.physical_features(state), state.memory[:, PREVIOUS_ACTION], state.command,
+                    state.memory[:, COMMAND_TIMER, None], scan,
+                    self.simulation_context(state), task_features)
+        if self.cfg.experiment.grounded_world_model:
+            features = (*features, self.grounded_geometry.query(self, state)["features"])
+        return torch.cat(features, -1)
+
+    def policy_gradient_cut(self, state: TaskState, next_state: TaskState) -> Tensor:
+        """在不支持的预测落足事件处切断此前策略回报的世界模型梯度。"""
+        with torch.no_grad():
+            geometry = self.grounded_geometry.query(self, next_state)
+            touchdown = next_state.memory[:, CONTACT] * (1 - state.memory[:, CONTACT])
+            event_score = (touchdown * geometry["unsupported"]).amax(-1)
+            return (event_score > self.cfg.experiment.unsupported_event_threshold).to(state.physical.dtype)
 
     def observe(self, state: TaskState, *, noisy: bool = False) -> Tensor:
         physical = state.physical

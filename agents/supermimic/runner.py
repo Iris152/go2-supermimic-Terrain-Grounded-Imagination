@@ -219,7 +219,8 @@ class SuperMimicRunner:
                                     for item in actor_stats)
                 model_stats = tuple(item._replace(count=torch.where(statistics_finite, item.count, 0))
                                     for item in model_stats)
-                self.actor.apply_statistics(actor_stats)
+                if not cfg.freeze_actor_observation_stats:
+                    self.actor.apply_statistics(actor_stats)
                 self.model.apply_statistics(model_stats)
             with self.timing.section("replay_history_write"):
                 self.replay.add(self.current, self.history, action, result)

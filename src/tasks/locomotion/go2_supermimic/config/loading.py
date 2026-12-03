@@ -86,6 +86,7 @@ def configuration_for_settings(settings: dict | None = None):
     if algorithm != "moe_history":
         raise ValueError(f"Unsupported SuperMimic algorithm: {algorithm}")
     cfg = Go2ReferenceCfg()
+    cfg._external_payload_snapshot = "payload" in settings
     sections = set(cfg.to_dict()) - {"init_member_classes", "to_dict"}
     if sections.issubset(settings):
         # 旧完整快照使用Adam；局部覆盖不改变Go2新训练的优化器默认。

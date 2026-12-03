@@ -26,6 +26,8 @@ from .mdp.terrains import TerrainMap
 
 def validate_config(cfg: Go2ReferenceCfg) -> None:
     """在构造仿真前统一校验任务入口参数。"""
+    if cfg.payload.enabled:
+        raise ValueError("Payload identification requires the source project")
     if cfg.algorithm != "moe_history":
         raise ValueError("SuperMimic requires the moe_history algorithm")
     if not cfg.commands.heading_command or cfg.commands.rel_heading_envs != 1.0:
@@ -46,12 +48,23 @@ def validate_config(cfg: Go2ReferenceCfg) -> None:
         raise ValueError("The Go2 contact source must be height or model")
     if not isinstance(cfg.experiment.actor_phase, bool):
         raise ValueError("The Go2 actor phase flag must be boolean")
+    if not isinstance(cfg.experiment.grounded_world_model, bool):
+        raise ValueError("The grounded world-model flag must be boolean")
+    if (not math.isfinite(cfg.experiment.contact_gate_distance) or cfg.experiment.contact_gate_distance <= 0
+            or not math.isfinite(cfg.experiment.contact_gate_softness) or cfg.experiment.contact_gate_softness <= 0
+            or not math.isfinite(cfg.experiment.contact_friction) or cfg.experiment.contact_friction <= 0
+            or not math.isfinite(cfg.experiment.contact_force_scale) or cfg.experiment.contact_force_scale <= 0
+            or not math.isfinite(cfg.experiment.unsupported_event_threshold)
+            or not 0 <= cfg.experiment.unsupported_event_threshold <= 1):
+        raise ValueError("Grounded contact-model settings must be finite and positive")
     observation_dim = 47 if cfg.experiment.actor_phase else 45
     if (cfg.env.num_observations, cfg.env.num_obs) != (observation_dim, observation_dim * cfg.env.num_obs_history):
         raise ValueError("The Go2 observation dimensions must match the actor phase flag")
     critic_dimensions = (cfg.env.num_critic_obs, cfg.env.num_privileged_obs)
     if critic_dimensions not in ((234, 234), (258, 258), (259, 259), (262, 262)):
         raise ValueError("The Go2 state layout requires 262 critic observations or the legacy 234/258/259 layouts")
+    if cfg.experiment.grounded_world_model and critic_dimensions != (262, 262):
+        raise ValueError("The grounded contact model requires the full HIM physical-state layout")
     if cfg.reward.tracking_linear_frame not in ("body", "heading"):
         raise ValueError("Linear velocity tracking frame must be body or heading")
     if cfg.reward.body_ang_vel_frame not in ("body", "heading"):
@@ -134,6 +147,17 @@ def make_go2_supermimic_env_cfg(
             ),
             secondary=ContactMatch(mode="body", pattern="terrain"),
             fields=("found", "force"), reduce="none", num_slots=1, history_length=1,
+        ),)
+    if cfg.experiment.grounded_world_model:
+        sensors += (ContactSensorCfg(
+            name="grounded_body_contact",
+            primary=ContactMatch(
+                mode="geom",
+                pattern=r"^(base_collision|head_collision\d*|(FR|FL|RR|RL)_(hip|thigh|calf).*_collision\d*)$",
+                entity="robot",
+            ),
+            secondary=ContactMatch(mode="body", pattern="terrain"),
+            fields=("found", "force"), reduce="netforce", num_slots=1,
         ),)
     scene = SceneCfg(
         entities={"robot": get_reference_go2_robot_cfg(cfg)},

@@ -107,6 +107,7 @@ class PlaneSurface:
             raise ValueError("Plane height must be finite")
         self.device = torch.device(device)
         self.elevation = float(height)
+        self.is_plane = True
         self.geometry_hash = hashlib.sha256(f"plane/{self.elevation}".encode()).hexdigest()
 
     def contains(self, xy, margin=0.0):
@@ -327,6 +328,7 @@ class TerrainSurface:
             return PlaneSurface(device)
         self = cls()
         self.device = torch.device(device)
+        self.is_plane = False
         cfg = terrain_map.cfg
         origins = terrain_map.origins.reshape(-1, 3).cpu().numpy()
         self.origin = (float(origins[:, 0].min() - cfg.field_half_m), float(origins[:, 1].min() - cfg.field_half_m))

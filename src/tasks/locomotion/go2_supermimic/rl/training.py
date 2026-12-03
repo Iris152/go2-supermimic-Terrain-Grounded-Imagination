@@ -100,6 +100,8 @@ def _resolve_task_config(task_id: str, args: SuperMimicTrainConfig):
     if args.model_only is not None or resume is None:
         enabled = not bool(args.model_only)
         cfg.runner.enable_control_updates = enabled
+    if args.grounded_world_model is not None:
+        cfg.experiment.grounded_world_model = args.grounded_world_model
     for name in RUNNER_RUNTIME_FIELDS:
         value = getattr(args, name)
         if value is not None:

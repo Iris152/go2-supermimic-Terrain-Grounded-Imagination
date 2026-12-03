@@ -226,6 +226,7 @@ class Learner:
                               "imagination/survival_h": data.survival.detach().mean(),
                               "imagination/discounted_reward": data.discounted_reward.detach().mean(),
                               "imagination/bootstrap": data.bootstrap.detach().mean(),
+                              "imagination/gradient_cut_share": data.policy_gradient_cuts.detach().mean(),
                               "imagination/reward": data.rewards.mean()}
                     for name, value in values.items():
                         metrics[name] = metrics.get(name, 0) + value * weight

@@ -47,6 +47,12 @@ class PlayConfig:
     viewer: Literal["auto", "native", "viser"] = "auto"
     no_terminations: bool = False
     """关闭所有终止条件，便于持续观察。"""
+    terrain_family: str | None = None
+    """固定粗糙地形族。"""
+    terrain_level: int | None = None
+    """固定粗糙地形等级。指定地形族时默认采用最高等级。"""
+    forward_speed: float | None = None
+    """初始固定前进速度（m/s），可在 Viser 中接管。"""
 
 
 def _print_help(stream) -> None:
@@ -120,6 +126,8 @@ def run_play(task_id: str, cfg: PlayConfig) -> None:
         task_id, checkpoint_file=checkpoint, agent=cfg.agent, num_envs=cfg.num_envs, device=device,
         video=cfg.video, video_length=cfg.video_length, video_height=cfg.video_height,
         video_width=cfg.video_width, no_terminations=cfg.no_terminations,
+        terrain_family=cfg.terrain_family, terrain_level=cfg.terrain_level,
+        command=(cfg.forward_speed, 0.0, 0.0) if cfg.forward_speed is not None else None,
     )
     try:
         if cfg.no_terminations:

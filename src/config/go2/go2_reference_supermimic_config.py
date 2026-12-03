@@ -12,6 +12,16 @@ class Go2ReferenceCfg(BaseConfig):
     """新训练默认；原论文没有本配置所需的 Go2 动作库先验。"""
 
     algorithm = "moe_history"
+    _external_payload_snapshot = False
+
+    def to_dict(self):
+        config = super().to_dict()
+        if not self._external_payload_snapshot:
+            config.pop("payload")
+            for name in ("embodiment_max_kg", "embodiment_supervision_coef",
+                         "embodiment_dynamics_coef", "embodiment_dynamics_warmup_updates"):
+                config["algo"].pop(name)
+        return config
 
     @dataclass
     class algo(SuperMimicConfig):
@@ -86,10 +96,29 @@ class Go2ReferenceCfg(BaseConfig):
         num_critic_obs = 262
 
     class experiment:
-        """声明步态相位观测与想象端接触来源。"""
+        """声明策略输入之外的本体相位、接触来源和训练几何模型选项。"""
 
         contact_source = "model"  # 想象端默认使用受监督接触概率；height可显式选择足高近似对照。
         actor_phase = True  # 原45维末尾追加sin／cos，相位与步态奖励共用时钟。
+        grounded_world_model = False  # False严格保留原SuperMimic世界模型与特权观测布局。
+        grounded_foot_scan = True
+        grounded_geometry_features = True
+        grounded_contact_forces = True
+        grounded_dynamic_query = True
+        contact_gate_distance = 0.04  # 接触概率门控距离，单位m。
+        contact_gate_softness = 0.01  # 接触门控sigmoid温度，单位m。
+        contact_friction = 0.8  # 预测切向力摩擦锥系数。
+        contact_force_scale = 100.0  # 归一化接触力单位，单位N。
+        unsupported_event_threshold = 0.3  # touchdown unsupported比例超过阈值时截断策略回报梯度。
+
+    class payload:
+        """记录同项目兼容的负载检查点配置；当前Go2 SuperMimic任务不启用负载随机化。"""
+
+        enabled = False
+        initial_mass_range_kg = (0.0, 5.0)
+        shock_increment_kg = 5.0
+        shock_probability = 0.5
+        shock_steps = (100, 150, 200, 250, 300)
 
     class sim:
         """平地和粗糙地形共用的仿真预算；物理步长以秒计。"""

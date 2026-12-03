@@ -63,7 +63,12 @@ class SuperMimicConfig:
     moe_expert_num: int = 8
     moe_hidden: tuple[int, ...] = (512, 256, 128)
     moe_latent_dim: int = 32
+    freeze_actor_observation_stats: bool = False  # 热启动时可固定盲策略的输入统计。
     velocity_loss_coef: float = 1.0  # 同时刻机身系xyz线速度MSE的权重，潜特征维度不包含这3维。
+    embodiment_max_kg: float = 10.0  # 兼容包含embodiment序列化字段的Go2策略检查点。
+    embodiment_supervision_coef: float = 1.0
+    embodiment_dynamics_coef: float = 0.25
+    embodiment_dynamics_warmup_updates: int = 100
     learning_rate: float = 2e-4
     actor_lr_scale: float = 1.0
     actor_optimizer: str = "adam"  # muon_adam将策略全部Linear权重交给Muon，其余参数使用Adam。

@@ -67,3 +67,5 @@ class SuperMimicTrainConfig:
     """任务参数JSON或runner的task_config.json快照，可覆盖网络与学习预算。"""
     model_only: bool | None = None
     """True只拟合世界模型；新训练默认False，续训默认保持原快照模式。"""
+    grounded_world_model: bool | None = None
+    """启用训练专用足端局部地形、3D接触几何、结构化接触力和事件门控。"""
