@@ -25,9 +25,12 @@ LEG_CONTACT_FORCE = slice(121, 122)
 ANGULAR_MOMENTUM = slice(122, 125)  # heading系角动量；平方和与来源world系严格等价。
 AUXILIARY = slice(73, 125)
 PHYSICAL_DIM = 125
+BODY_CONTACT_FORCE = slice(PHYSICAL_DIM, PHYSICAL_DIM + 9 * 3)
 # 残差网络布局：位置／旋转修正、速度增量、关节修正／速度增量，共36维；随后是独立辅助量。
 GENERALIZED_DELTA_DIM = 36
 MODEL_CONTACT = slice(48, 52)
+MODEL_FOOT_FORCE = slice(MODEL_CONTACT.stop, MODEL_CONTACT.stop + 12)
+MODEL_BODY_FORCE = slice(PHYSICAL_DIM - 45, BODY_CONTACT_FORCE.stop - 45)
 CONTEXT_COM = slice(13, 16)
 
 

@@ -231,7 +231,8 @@ class Learner:
                               "imagination/survival_h": data.survival.detach().mean(),
                               "imagination/discounted_reward": data.discounted_reward.detach().mean(),
                               "imagination/bootstrap": data.bootstrap.detach().mean(),
-                              "imagination/reward": data.rewards.mean()}
+                              "imagination/reward": data.rewards.mean(),
+                              "imagination/gradient_cut_share": data.gradient_cut_share}
                     for name, value in values.items():
                         metrics[name] = metrics.get(name, 0) + value * weight
                     del data, targets, loss, control_loss, velocity_loss, velocity_error, velocity, target_velocity, values, part

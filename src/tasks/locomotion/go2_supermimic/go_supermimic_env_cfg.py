@@ -47,6 +47,17 @@ def make_go2_supermimic_env_cfg(
         secondary=ContactMatch(mode="body", pattern="terrain"),
         fields=("found", "force"), reduce="none", num_slots=1, history_length=1,
     ),)
+    if cfg.experiment.grounded_world_model:
+        sensors += (ContactSensorCfg(
+            name="grounded_body_contact",
+            primary=ContactMatch(
+                mode="geom",
+                pattern=r"^(base_collision|head_collision\d*|(FR|FL|RR|RL)_(hip|thigh|calf).*_collision\d*)$",
+                entity="robot",
+            ),
+            secondary=ContactMatch(mode="body", pattern="terrain"),
+            fields=("found", "force"), reduce="netforce", num_slots=1,
+        ),)
     scene = SceneCfg(
         entities={"robot": get_reference_go2_robot_cfg(cfg)},
         terrain=terrain_map.entity_cfg(),

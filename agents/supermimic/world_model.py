@@ -125,6 +125,9 @@ class WorldModel(nn.Module):
 
     def predict_delta(self, inputs: Tensor) -> Tensor:
         """只计算网络残差，供想象和监督共享原有精度与归一化边界。"""
+        return self.output_norm.unnormalize(self.network_output(inputs))
+
+    def network_output(self, inputs: Tensor) -> Tensor:
         normalized = self.input_norm(inputs)
         if self.use_bf16:
             # 仅网络参与混合精度；反归一化及任务状态推进保持 FP32。
@@ -133,7 +136,8 @@ class WorldModel(nn.Module):
             network_delta = network_delta.float()
         else:
             network_delta = self.net(normalized)
-        return self.output_norm.unnormalize(network_delta)
+        return network_delta
+
     def loss(self, window) -> Tensor:
         return self._loss(window) if self._compiled_supervised is None else self._compiled_supervised(window)
 

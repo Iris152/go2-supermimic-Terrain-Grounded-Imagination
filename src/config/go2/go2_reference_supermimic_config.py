@@ -91,6 +91,17 @@ class Go2ReferenceCfg(BaseConfig):
         contact_source = "model"  # 想象端默认使用受监督接触概率；height可显式选择足高近似对照。
         actor_phase = True  # 原45维末尾追加sin／cos，相位与步态奖励共用时钟。
 
+        grounded_world_model = False
+        grounded_foot_scan = True
+        grounded_geometry_features = True
+        grounded_contact_forces = True
+        grounded_dynamic_query = True
+        contact_gate_distance = 0.04
+        contact_gate_softness = 0.01
+        contact_friction = 0.8
+        contact_force_scale = 100.0
+        unsupported_event_threshold = 0.3  # 设为1关闭事件bootstrap。
+
     class sim:
         """平地和粗糙地形共用的仿真预算；物理步长以秒计。"""
 

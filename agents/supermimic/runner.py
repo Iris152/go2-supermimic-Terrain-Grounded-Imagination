@@ -195,7 +195,7 @@ class SuperMimicRunner:
     def _policy_metric_names():
         """控制预热与正式更新使用相同的可选指标列。"""
         return {"control_loss", "velocity_loss", "actor_loss", "imagination/survival_h",
-                "imagination/discounted_reward", "imagination/bootstrap", "imagination/reward",
+                "imagination/discounted_reward", "imagination/bootstrap", "imagination/reward", "imagination/gradient_cut_share",
                 "velocity_rmse", "velocity_rmse_x", "velocity_rmse_y", "velocity_rmse_z",
                 "control_grad_norm", "critic_loss", "control_skipped", "critic_skipped",
                 "control_learning_rate", "execution/imag_batch", "execution/imag_microbatch",
@@ -210,7 +210,7 @@ class SuperMimicRunner:
         columns = {name: scalar for name in (
             "real_reward", "failures", "timeouts", "episode/completed", "wm_loss", "wm_grad_norm", "wm_valid_steps",
             "control_loss", "velocity_loss", "actor_loss", "imagination/survival_h", "imagination/discounted_reward",
-            "imagination/bootstrap", "imagination/reward", "velocity_rmse", "velocity_rmse_x", "velocity_rmse_y",
+            "imagination/bootstrap", "imagination/reward", "imagination/gradient_cut_share", "velocity_rmse", "velocity_rmse_x", "velocity_rmse_y",
             "velocity_rmse_z", "control_grad_norm", "critic_loss", "control_skipped", "wm_skipped")}
         columns.update((name, integer) for name in (
             "reset_steps", "world_model_updates_total", "control_updates_total", "critic_updates_total",
@@ -553,6 +553,8 @@ class SuperMimicRunner:
         网络结构变化时保留当前任务定义，重建相应网络并应用参考重预热排期。
         """
         data = torch.load(path, map_location=self.device, weights_only=False)
+        if continue_run and data["spec"] != asdict(self.spec):
+            raise ValueError("Continuing a run requires the same algorithm and task specification")
         saved_config = SuperMimicConfig(**data["config"])
         self.actor.load_state_dict(data["actor"], strict=True)
         same = {"actor": True}

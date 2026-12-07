@@ -97,6 +97,8 @@ class TerrainMap:
 class PlaneSurface:
     """无界平面，前向保留数值为零的位置导数。"""
 
+    is_plane = True
+
     def __init__(self, device="cpu", height=0.0):
         self.device = torch.device(device)
         self.elevation = float(height)
@@ -241,6 +243,8 @@ class TerrainGeometry:
 
 class TerrainSurface:
     """参考0.02米高度栅格：双线性插值及域外clamp，与来源采样同义。"""
+
+    is_plane = False
 
     @classmethod
     def from_model(cls, model, device="cpu", terrain_map=None):
