@@ -44,14 +44,14 @@ class GroundedGeometryTest(unittest.TestCase):
         torch.testing.assert_close(point.grad, normal, atol=1e-5, rtol=0)
 
     def test_contact_jacobian_matches_foot_position_finite_difference(self):
-        kinematics = Go2Kinematics(device="cpu")
+        kinematics = Go2Kinematics(device="cpu", grounded=True)
         position = torch.tensor([[0.0, 0.0, 0.35]])
         rotation = torch.eye(3).unsqueeze(0)
         velocity = torch.zeros_like(position)
         joints = torch.tensor([[0.1, 0.8, -1.5] * 4])
         joint_velocity = torch.zeros_like(joints)
         feet = kinematics(position, rotation, velocity, velocity, joints, joint_velocity)[0][:, 8:12]
-        axes, origins = kinematics.joint_frames(position, rotation, joints)
+        _, _, axes, origins = kinematics(position, rotation, velocity, velocity, joints, joint_velocity, geometry_only=True)
         increment = 1e-4
         for joint in range(12):
             leg = joint // 3
@@ -91,7 +91,7 @@ class GroundedGeometryTest(unittest.TestCase):
         rewards = torch.tensor([[1.0, 2.0, 3.0]], requires_grad=True)
         failures = torch.zeros_like(rewards)
         values = torch.tensor([[0.0, 4.0, 5.0, 6.0]], requires_grad=True)
-        cuts = torch.tensor([[0.0, 1.0, 0.0]])
+        cuts = torch.tensor([[False, True, False]])
         result = event_gated_return(rewards, failures, values, cuts, 0.9)
         result.sum().backward()
         torch.testing.assert_close(result, torch.tensor([6.85]))

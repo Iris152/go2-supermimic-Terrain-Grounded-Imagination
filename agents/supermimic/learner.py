@@ -2,7 +2,7 @@
 """内容：拟合物理模型与价值目标，以想象回报和真实速度监督更新策略。"""
 
 from contextlib import contextmanager, nullcontext
-from dataclasses import replace
+from copy import copy
 import math
 
 import torch
@@ -56,7 +56,7 @@ class Learner:
 
     def __init__(self, task, actor, model, critic, config, execution=None):
         self.task, self.actor, self.model, self.critic, self.config = task, actor, model, critic, config
-        self.execution = replace(execution) if execution is not None else ExecutionConfig()
+        self.execution = copy(execution) if execution is not None else ExecutionConfig()
         self._device_counts = torch.zeros(4, dtype=torch.int64, device=next(model.parameters()).device)
         self.reset_policy_optimizers()
         self.model_optimizer = self._make_optimizer("model")
@@ -163,11 +163,16 @@ class Learner:
         cfg = self.config
         critic, optimizer = self.critic, self.critic_optimizer
         with timing.section("critic_prepare") if timing is not None else nullcontext():
-            critic.normalizer.update(features)
+            if self.execution.cuda_graph:
+                # 原CUDA学习器的设备断言与掩码提交随整轮图重放，避免归一化回读。
+                statistics = critic.normalizer.prepare_update(features)
+                torch._assert_async(statistics.finite, "Normalization data contains non-finite values")
+                critic.normalizer.apply_update(statistics._replace(
+                    count=torch.where(statistics.finite, statistics.count, 0)))
+            else:
+                critic.normalizer.update(features)
             losses, flags = [], []
             minibatch = features.shape[0] // cfg.critic_minibatches
-            if minibatch == 0:
-                raise ValueError("Imagined transitions must fill at least one row per critic minibatch")
         with timing.section("critic_update") if timing is not None else nullcontext():
             for _ in range(cfg.critic_epochs):
                 indices = torch.randperm(features.shape[0], device=features.device)
@@ -184,6 +189,8 @@ class Learner:
                         del partial_loss, weighted_loss
                     gradient = clip_gradients(critic.parameters(), cfg.grad_clip)
                     finite = torch.isfinite(gradient)
+                    if self.execution.cuda_graph:
+                        finite = finite & statistics.finite
                     _step_if_finite(optimizer, finite)
                     flags.append(finite)
                     losses.append(value_loss)
@@ -195,8 +202,6 @@ class Learner:
     def improve(self, seed, *, freeze_actor=False, timing=None):
         cfg = self.config
         batch = seed.history.shape[0]
-        if batch < 1:
-            raise ValueError("Imagination seed batch must be nonempty")
         with timing.section("actor_update") if timing is not None else nullcontext():
             self.actor_optimizer.zero_grad(set_to_none=True)
             self.model_optimizer.zero_grad(set_to_none=True)
@@ -226,8 +231,8 @@ class Learner:
                               "imagination/survival_h": data.survival.detach().mean(),
                               "imagination/discounted_reward": data.discounted_reward.detach().mean(),
                               "imagination/bootstrap": data.bootstrap.detach().mean(),
-                              "imagination/gradient_cut_share": data.policy_gradient_cuts.detach().mean(),
-                              "imagination/reward": data.rewards.mean()}
+                              "imagination/reward": data.rewards.mean(),
+                              "imagination/gradient_cut_share": data.gradient_cut_share}
                     for name, value in values.items():
                         metrics[name] = metrics.get(name, 0) + value * weight
                     del data, targets, loss, control_loss, velocity_loss, velocity_error, velocity, target_velocity, values, part
@@ -268,8 +273,6 @@ class Learner:
         if isinstance(optimizer, MuonAdam):
             optimizer.load_state_dict(data)
             return
-        if "muon" in data:
-            raise ValueError("Cannot load MuonAdam state into Adam; use matching optimizer configuration")
         # 必须在加载前覆盖：PyTorch据此把fused Adam的step张量放到参数设备。
         fused = True if self.execution.fused_adam else None
         state = {**data, "param_groups": [{**group, "fused": fused, "capturable": False,

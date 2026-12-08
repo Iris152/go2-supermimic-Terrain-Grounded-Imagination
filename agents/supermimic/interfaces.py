@@ -6,9 +6,7 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
-from dataclasses import asdict, dataclass, fields
+from dataclasses import dataclass
 
 import torch
 from torch import Tensor
@@ -16,7 +14,7 @@ from torch import Tensor
 
 @dataclass(frozen=True)
 class AlgorithmSpec:
-    """维度之外，semantic_id必须标识坐标系、布局、动作及任务语义。"""
+    """记录维度与当前坐标系、布局、动作及任务语义。"""
 
     state_dim: int
     delta_dim: int
@@ -30,30 +28,45 @@ class AlgorithmSpec:
     history_length: int = 5
     model_id: str = "supermimic_moe_velocity_v1"
 
-    def __post_init__(self):
-        positive = (self.state_dim, self.delta_dim, self.action_dim,
-                    self.observation_dim, self.privileged_dim, self.history_length)
-        if any(value <= 0 for value in positive) or min(self.context_dim, self.memory_dim, self.command_dim) < 0:
-            raise ValueError("Invalid algorithm dimensions")
-        if not self.semantic_id or self.model_id != "supermimic_moe_velocity_v1":
-            raise ValueError("Unsupported or missing algorithm semantic identifier")
+
+
+@dataclass(init=False)
+class TaskState:
+    """四类状态共用一块存储，各公开字段为末轴视图。"""
+
+    data: Tensor
+    widths: tuple[int, int, int, int]
+
+    def __init__(self, physical: Tensor, memory: Tensor, command: Tensor, context: Tensor):
+        self.widths = (physical.shape[-1], memory.shape[-1], command.shape[-1], context.shape[-1])
+        self.data = torch.cat((physical, memory, command, context), dim=-1)
+
+    @classmethod
+    def from_flat(cls, data: Tensor, widths: tuple[int, int, int, int]) -> TaskState:
+        """复用已打包数据；调用方提供现行四段宽度契约。"""
+        state = cls.__new__(cls)
+        state.data, state.widths = data, widths
+        return state
 
     @property
-    def hash(self) -> str:
-        return hashlib.sha256(json.dumps(asdict(self), sort_keys=True).encode()).hexdigest()
+    def physical(self) -> Tensor:
+        return self.data[..., :self.widths[0]]
 
+    @property
+    def memory(self) -> Tensor:
+        return self.data[..., self.widths[0]:self.widths[0] + self.widths[1]]
 
-@dataclass
-class TaskState:
-    """末轴为特征；通常为[B,D]，窗口目标为[B,T,D]。"""
+    @property
+    def command(self) -> Tensor:
+        start = self.widths[0] + self.widths[1]
+        return self.data[..., start:start + self.widths[2]]
 
-    physical: Tensor
-    memory: Tensor
-    command: Tensor
-    context: Tensor
+    @property
+    def context(self) -> Tensor:
+        return self.data[..., self.widths[0] + self.widths[1] + self.widths[2]:]
 
     def map(self, function) -> TaskState:
-        return TaskState(**{field.name: function(getattr(self, field.name)) for field in fields(self)})
+        return TaskState.from_flat(function(self.data), self.widths)
 
     def index(self, index) -> TaskState:
         return self.map(lambda tensor: tensor[index])

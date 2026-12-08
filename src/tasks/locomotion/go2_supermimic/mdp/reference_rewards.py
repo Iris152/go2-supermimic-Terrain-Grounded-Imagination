@@ -6,30 +6,23 @@ import torch
 from .reference_state import (
     ANGULAR_BODY, ANGULAR_MOMENTUM, CONTACT_FOUND, FOOT_CONTACT_FORCE, FOOT_VELOCITY_XY, GRAVITY, JOINT_ACCELERATION,
     JOINT_OFFSET, JOINT_TORQUE, JOINT_VELOCITY, LEG_CONTACT_FORCE,
-    body_vertical_velocity, normalized_gravity,
+    body_vertical_velocity,
 )
 from .state_spec import CONTACT, CONTACT_TIME, PREVIOUS_ACTION, PREVIOUS_PREVIOUS_ACTION
 from .gait_rewards import gait_reward_terms, posture_reward
 
 
 def reference_reward_terms(task, state, action, next_state, failure):
-    """起点命令评价终点状态；真实与想象共用评分，历史侧倾仅供旧配置。"""
+    """起点命令评价终点状态；真实与想象共用当前任务的评分。"""
     cfg = task.cfg.reward
     physical = next_state.physical
     velocity = task.tracking_velocity(next_state)
     joint = physical[:, JOINT_OFFSET] + task.default_joint_pos
     lower, upper = task.joint_limits.unbind(-1)
     tilt_rate = physical[:, ANGULAR_BODY][:, :2].square().sum(-1)
-    if task.body_ang_vel_frame == "heading":
-        # 仅旧完整快照保留航向系水平角速度定义。
-        tilt_rate = (physical[:, ANGULAR_BODY].square().sum(-1) - velocity[:, 2].square()).clamp_min(0)
     command_magnitude = state.command[:, :2].norm(dim=-1) + state.command[:, 2].abs()
     standing = command_magnitude <= cfg.stand_still_command_threshold
     foot_speed_squared = physical[:, FOOT_VELOCITY_XY].reshape(-1, 4, 2).square().sum(-1)
-    legacy_sideways = {}
-    if task.legacy_sideways_lean:
-        gravity = normalized_gravity(physical)
-        legacy_sideways["torso_sideways_lean"] = gravity[:, 1].square() / gravity[:, 1:3].square().sum(-1).clamp_min(1e-8)
     terms = {
         "track_linear_velocity": torch.exp(-(velocity[:, :2] - state.command[:, :2]).square().sum(-1)
                                             / cfg.tracking_linear_variance),
@@ -38,7 +31,6 @@ def reference_reward_terms(task, state, action, next_state, failure):
         "is_terminated": failure.float(),
         "action_rate_l2": (action - state.memory[:, PREVIOUS_ACTION]).square().sum(-1),
         "joint_pos_limits": ((lower - joint).clamp_min(0) + (joint - upper).clamp_min(0)).sum(-1),
-        **legacy_sideways,
         "body_ang_vel": tilt_rate,
         "lin_vel_z": body_vertical_velocity(physical).square(),
         "body_orientation_l2": physical[:, GRAVITY][:, :2].square().sum(-1),
@@ -50,24 +42,20 @@ def reference_reward_terms(task, state, action, next_state, failure):
                      * (command_magnitude > cfg.foot_slip_command_threshold),
         "joint_acc_l2": physical[:, JOINT_ACCELERATION].square().sum(-1),
     }
-    if task.force_rewards:
-        force = physical[:, FOOT_CONTACT_FORCE].reshape(-1, 4, 3)
-        terms["stumble"] = (force[..., :2].norm(dim=-1) > cfg.stumble_ratio * force[..., 2].abs()).any(dim=1).float()
-        terms["joint_torques_l2"] = physical[:, JOINT_TORQUE].square().sum(-1)
-    if task.leg_collision:
-        terms["leg_collision"] = (physical[:, LEG_CONTACT_FORCE] > cfg.leg_collision_force_threshold).any(dim=-1).float()
-    if task.him_rewards:
-        terms["angular_momentum"] = physical[:, ANGULAR_MOMENTUM].square().sum(-1)
-        terms["hip_pos"] = physical[:, JOINT_OFFSET][:, ::3].square().sum(-1) * (
-            (state.command[:, 1].abs() <= cfg.hip_pos_command_threshold)
-            & (state.command[:, 2].abs() <= cfg.hip_pos_command_threshold))
-        contact = next_state.memory[:, CONTACT]
-        # 真实二值接触保持来源公式；想象按已确认方案恢复条件时长并以接触概率加权。
-        contact_time = next_state.memory[:, CONTACT_TIME] / contact.clamp_min(1e-6)
-        first_contact = (contact_time > 0) & (contact_time < task.dt + 1e-6)
-        force = physical[:, FOOT_CONTACT_FORCE].reshape(-1, 4, 3)
-        terms["soft_landing"] = (force.norm(dim=-1) * first_contact * contact).sum(-1) * (
-            command_magnitude > cfg.soft_landing_command_threshold)
+    force = physical[:, FOOT_CONTACT_FORCE].reshape(-1, 4, 3)
+    terms["stumble"] = (force[..., :2].norm(dim=-1) > cfg.stumble_ratio * force[..., 2].abs()).any(dim=1).float()
+    terms["joint_torques_l2"] = physical[:, JOINT_TORQUE].square().sum(-1)
+    terms["leg_collision"] = (physical[:, LEG_CONTACT_FORCE] > cfg.leg_collision_force_threshold).any(dim=-1).float()
+    terms["angular_momentum"] = physical[:, ANGULAR_MOMENTUM].square().sum(-1)
+    terms["hip_pos"] = physical[:, JOINT_OFFSET][:, ::3].square().sum(-1) * (
+        (state.command[:, 1].abs() <= cfg.hip_pos_command_threshold)
+        & (state.command[:, 2].abs() <= cfg.hip_pos_command_threshold))
+    contact = next_state.memory[:, CONTACT]
+    # 真实二值接触保持来源公式；想象按已确认方案恢复条件时长并以接触概率加权。
+    contact_time = next_state.memory[:, CONTACT_TIME] / contact.clamp_min(1e-6)
+    first_contact = (contact_time > 0) & (contact_time < task.dt + 1e-6)
+    terms["soft_landing"] = (force.norm(dim=-1) * first_contact * contact).sum(-1) * (
+        command_magnitude > cfg.soft_landing_command_threshold)
     terms.update(gait_reward_terms(task, state, next_state))
     terms["pose"] = posture_reward(task, state, next_state)
     if cfg.pose_tracking_gate:

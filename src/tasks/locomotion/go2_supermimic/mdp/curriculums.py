@@ -15,15 +15,16 @@ class CommandCurriculum:
         self.cfg = deepcopy(cfg)
         self.device = torch.device(device)
         self.control_steps = 0
+        self.bounds = torch.tensor(self.cfg.initial_ranges, dtype=torch.float32, device=self.device).flatten()
+        self.standing_probability = torch.tensor(self.cfg.rel_standing_envs, device=self.device)
 
     @property
     def iteration(self):
         return self.control_steps
 
     def parameters(self, family_ids):
-        bounds = torch.tensor(self.cfg.initial_ranges, dtype=torch.float32, device=self.device)
-        return (bounds.flatten().expand(family_ids.numel(), -1),
-                torch.full((family_ids.numel(), 1), self.cfg.rel_standing_envs, device=self.device))
+        return (self.bounds.expand(family_ids.numel(), -1),
+                self.standing_probability.expand(family_ids.numel(), 1))
 
     def state_dict(self):
         return {"control_steps": self.control_steps}

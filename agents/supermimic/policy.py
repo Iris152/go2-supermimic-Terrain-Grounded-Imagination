@@ -92,12 +92,8 @@ class StudentMoEEncoder(nn.Module):
 class HistoryActor(nn.Module):
     """复用本体历史布局、双路归一化及策略参数接口，编码器由具体策略装配。"""
 
-    def __init__(self, spec, observation_term_dims, latent_dim):
+    def __init__(self, spec, latent_dim):
         super().__init__()
-        if (not observation_term_dims or any(not isinstance(width, int) or isinstance(width, bool) or width < 1
-                                            for width in observation_term_dims)
-                or sum(observation_term_dims) != spec.observation_dim):
-            raise ValueError("Observation term widths must be positive integers summing to observation_dim")
         self.observation_dim = spec.observation_dim
         self.history_length = spec.history_length
         self.action_dim = spec.action_dim
@@ -107,10 +103,6 @@ class HistoryActor(nn.Module):
         self.input_order = "latent_body_velocity_current_frame"
         self.normalizer = RunningNorm(self.observation_dim * self.history_length)
         self.frame_normalizer = RunningNorm(self.observation_dim)
-
-    def policy_normalizers(self):
-        """导出与播放校验需要检查的归一化模块。"""
-        return (self.normalizer, self.frame_normalizer)
 
     def policy_parameters(self):
         """想象目标与真实速度监督共同更新完整历史策略。"""
@@ -149,8 +141,8 @@ class HistoryActor(nn.Module):
 class MoeActor(HistoryActor):
     """盲本体 MoE 同时估计潜特征与当前机身线速度，保留原有策略梯度。"""
 
-    def __init__(self, spec, config, observation_term_dims):
-        super().__init__(spec, observation_term_dims, config.moe_latent_dim)
+    def __init__(self, spec, config):
+        super().__init__(spec, config.moe_latent_dim)
         self.encoder = StudentMoEEncoder(
             config.moe_expert_num, self.observation_dim * self.history_length, tuple(config.moe_hidden),
             self.latent_dim)
@@ -173,11 +165,9 @@ class MoeActor(HistoryActor):
 
 # ---------- 装配与价值网络 ----------
 
-def make_actor(spec, config, observation_term_dims=None):
-    """按明确模型标识装配混合专家历史策略。"""
-    if spec.model_id == "supermimic_moe_velocity_v1":
-        return MoeActor(spec, config, observation_term_dims)
-    raise ValueError(f"Unsupported policy model identifier: {spec.model_id}")
+def make_actor(spec, config):
+    """装配当前混合专家历史策略。"""
+    return MoeActor(spec, config)
 
 
 class Critic(nn.Module):

@@ -16,6 +16,14 @@ def configure_dependency_warnings() -> None:
     )
 
 
+def configure_compile_cache() -> None:
+    """跨实验目录复用盲狗 Rough 编译产物，保留显式缓存路径。"""
+    root = Path(__file__).resolve().parents[1] / "logs/compile_cache/main_rough"
+    for variable, directory in (("TORCHINDUCTOR_CACHE_DIR", "inductor"), ("TRITON_CACHE_DIR", "triton")):
+        if variable not in os.environ:
+            os.environ[variable] = str(root / directory)
+
+
 def configure_cuda_libdevice() -> None:
     """优先尊重显式路径；仅在实际 CUDA libdevice 存在时补齐专用环境变量。"""
     if "TRITON_LIBDEVICE_PATH" in os.environ:

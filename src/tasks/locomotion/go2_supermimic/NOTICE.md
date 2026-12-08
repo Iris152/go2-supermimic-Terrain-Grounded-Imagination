@@ -26,3 +26,5 @@
 失败终止惩罚参考 `legged_wbc_mjlab` 工作区（HEAD `e148f2c13a2d118de8d41b1f9d9274316ac3d8fe`）的 `src/tasks/locomotion/go2_him/go2_him_env_cfg.py:402` 及 MjLab 1.6 的 `envs/mdp/rewards.py:is_terminated`。本项目真实端使用任务失败标记，正常超时不罚；想象端沿用已有软失败概率并保留梯度。两端统一按配置权重乘一次控制周期；新训练共22项奖励，历史未启用该项的实验仅保留在冻结归档中。参考项的引入不代表已验证训练收益。
 
 短流程只验证实现与运行接口，不能证明长期行走收敛、论文性能或真机部署效果。当前任务和验证范围见 [任务说明](../../../../docs/go2_supermimic.md)。
+
+训练采集的 `rl/mjlab_step.py` 派生自 `mujocolab/mjlab v1.6.0` 的 `ManagerBasedRlEnv.step`（本地安装的 `mjlab/envs/manager_based_rl_env.py`）。保留物理积分、forward、事件、命令与传感器时序；adapter 手动重置路径将 pending 标记改为纯设备逻辑更新，去除原生漏重置诊断的主机同步。原始 Apache-2.0 许可见 `rl/LICENSE_mjlab`。该路径不修改已安装的上游包。

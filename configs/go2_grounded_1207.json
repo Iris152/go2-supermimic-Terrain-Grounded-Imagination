@@ -1,0 +1,7 @@
+{
+  "experiment": {"grounded_world_model": true},
+  "env": {"num_envs": 2048, "seed": 0},
+  "terrain": {"seed": 0},
+  "algo": {"wm_batch": 512, "imag_batch": 512},
+  "runner": {"max_iterations": 15000, "save_interval": 1000, "log_interval": 100, "imag_microbatch": 512}
+}

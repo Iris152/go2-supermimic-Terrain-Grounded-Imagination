@@ -10,7 +10,7 @@ import torch.nn.functional as F
 class TerrainGeometryField:
     """将高度图节点解释为竖直地形柱，并可微查询最近柱面的有符号距离。"""
 
-    def __init__(self, surface, *, window=3, clip=0.6):
+    def __init__(self, surface, *, window=2, clip=0.6):
         self.surface = surface
         self.clip = clip
         self.plane = surface.is_plane
@@ -112,7 +112,6 @@ class Go2GroundedGeometry:
         (0.0, -0.04), (0.0, 0.0), (0.0, 0.04),
         (0.04, -0.04), (0.04, 0.0), (0.04, 0.04),
     ))
-    FOOT_RADIUS = 0.022
     FEATURE_DIM = 92
     BODY_GROUPS = 13
 
@@ -122,6 +121,7 @@ class Go2GroundedGeometry:
         self.kinematics = kinematics
         self.field = TerrainGeometryField(surface)
         self.local_grid = self.LOCAL_GRID.to(device)
+        self.foot_radius = kinematics.foot_radius
         group_mask = torch.stack([kinematics.collision_groups == group for group in range(4, self.BODY_GROUPS)])
         self.group_mask = group_mask
         joint_mask = torch.zeros((4, 12), dtype=torch.float32, device=device)
@@ -131,29 +131,35 @@ class Go2GroundedGeometry:
         self.force_scale = torch.tensor((*([500.0] * 3), *([100.0] * 3), *([50.0] * 12)),
                                         dtype=torch.float32, device=device)
 
-    def query(self, task, state):
-        position, rotation, velocity, angular, joints, joint_velocity = task.generalized_state(state)
-        limbs, _, collision_points = self.kinematics(
-            position, rotation, velocity, angular, joints, joint_velocity, return_collision=True)
-        feet = limbs[..., 8:12, :]
-        yaw = torch.atan2(rotation[..., 1, 0], rotation[..., 0, 0])
+    def foot_grid(self, feet_xy, yaw):
         cosine, sine = yaw.cos(), yaw.sin()
         grid_x = cosine[..., None] * self.local_grid[:, 0] - sine[..., None] * self.local_grid[:, 1]
         grid_y = sine[..., None] * self.local_grid[:, 0] + cosine[..., None] * self.local_grid[:, 1]
-        local_xy = feet[..., None, :2] + torch.stack((grid_x, grid_y), -1).unsqueeze(-3)
-        local_height = self.surface.height_unchecked(local_xy)
+        return feet_xy[..., None, :] + torch.stack((grid_x, grid_y), -1).unsqueeze(-3)
+
+    def unsupported(self, local_xy):
         nearest_height = self.field.query_height_nearest(local_xy)
-        center_height = local_height[..., 4:5]
-        relative_height = (local_height - center_height).clamp(-1.0, 1.0)
-        vertical_clearance = (feet[..., 2:3] - self.FOOT_RADIUS - center_height).clamp(-0.5, 1.0)
-        foot_scan = torch.cat((relative_height[..., :4], vertical_clearance, relative_height[..., 5:]), -1)
         nearest_relative = nearest_height - nearest_height[..., 4:5]
         discrete_unsupported = torch.sigmoid((nearest_relative.abs() - 0.03) / 0.01).mean(-1)
         field_unsupported = 1.0 - self.field.query_support(local_xy).mean(-1)
-        unsupported = torch.maximum(discrete_unsupported, field_unsupported)
+        return torch.maximum(discrete_unsupported, field_unsupported)
+
+    def query(self, task, state, ground_z=None):
+        position, rotation, velocity, angular, joints, joint_velocity = task.generalized_state(state, ground_z)
+        feet, collision_points, axes, origins = self.kinematics(
+            position, rotation, velocity, angular, joints, joint_velocity, geometry_only=True)
+        yaw = torch.atan2(rotation[..., 1, 0], rotation[..., 0, 0])
+        cosine, sine = yaw.cos(), yaw.sin()
+        local_xy = self.foot_grid(feet[..., :2], yaw)
+        local_height = self.surface.height_unchecked(local_xy)
+        center_height = local_height[..., 4:5]
+        relative_height = (local_height - center_height).clamp(-1.0, 1.0)
+        vertical_clearance = (feet[..., 2:3] - self.foot_radius.unsqueeze(-1) - center_height).clamp(-0.5, 1.0)
+        foot_scan = torch.cat((relative_height[..., :4], vertical_clearance, relative_height[..., 5:]), -1)
+        unsupported = self.unsupported(local_xy)
 
         foot_distance, foot_normal = self.field.query(feet, normal=True)
-        foot_clearance = foot_distance - self.FOOT_RADIUS
+        foot_clearance = foot_distance - self.foot_radius
         collision_distance, collision_normal = self.field.query(collision_points, normal=True)
         collision_clearance = collision_distance - self.kinematics.collision_radii
         grouped_clearance = (collision_clearance.unsqueeze(-2)
@@ -167,7 +173,7 @@ class Go2GroundedGeometry:
         body_contact = body_center - body_radius.unsqueeze(-1) * body_normal
         contact_clearance = torch.cat((foot_clearance, body_clearance), -1)
         contact_normal = torch.cat((foot_normal, body_normal), -2)
-        contact_point = torch.cat((feet - self.FOOT_RADIUS * foot_normal, body_contact), -2)
+        contact_point = torch.cat((feet - self.foot_radius.unsqueeze(-1) * foot_normal, body_contact), -2)
 
         normal_heading = torch.stack((
             cosine[..., None] * contact_normal[..., 0] + sine[..., None] * contact_normal[..., 1],
@@ -180,7 +186,6 @@ class Go2GroundedGeometry:
         geometry_features = torch.cat((normalized_distance, normal_heading.flatten(-2)), -1)
         features = torch.cat((foot_features * self.cfg.grounded_foot_scan,
                               geometry_features * self.cfg.grounded_geometry_features), -1)
-        axes, origins = self.kinematics.joint_frames(position, rotation, joints)
         return {
             "features": features,
             "unsupported": unsupported,

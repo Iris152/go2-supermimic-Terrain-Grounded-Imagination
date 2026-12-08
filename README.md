@@ -29,11 +29,19 @@ uv run --no-sync python scripts/train.py Unitree-Go2-SuperMimic-Flat \
   --device cuda:0 --num-envs 64 --max-iterations 1000
 ```
 
-粗糙地形使用表中对应的 `Rough` 任务。环境数与训练轮数按资源和实验目标调整；SuperMimic 至少使用 2 个并行环境，其他训练预算见 [任务指南](docs/go2_supermimic.md)。
+粗糙地形使用表中对应的 `Rough` 任务。环境数与训练轮数按资源和实验目标调整；SuperMimic 至少使用 2 个并行环境，其他训练预算见 [1207 版训练指南](docs/go2_grounded_1207.md)。
 
 默认产物目录：
 
 - **SuperMimic**：`logs/supermimic/go2_supermimic/<运行标识>/`
+
+训练只保存检查点；需要部署文件时，独立导出 TorchScript、ONNX 和元数据：
+
+```bash
+uv run --no-sync python scripts/export.py '<实验目录>/model_1000.pt' '<导出目录>'
+```
+
+导出时需保留检查点同目录的 `task_config.json`。
 
 ## 🎮 策略播放
 
@@ -56,14 +64,14 @@ src/tasks/   # 任务环境、奖励与课程
 src/config/  # 机器人与任务配置
 src/assets/  # 机器人模型与场景资源
 agents/      # SuperMimic 算法
-scripts/     # 训练与播放入口
+scripts/     # 训练、播放与导出入口
 tools/       # 训练环境安装与检查
 docs/        # 安装与任务用法
 ```
 
 ## 文档与许可
 
-- [SuperMimic 任务指南](docs/go2_supermimic.md)：配置、续训、评估与导出。
+- [Go2 SuperMimic 1207 地形条件训练](docs/go2_grounded_1207.md)：训练方法、复现命令、Level 5 录像与评估。
 - [算法说明](agents/README.md)：算法组件、接口与来源。
 - [Go2 配置](src/config/go2/)：机器人、控制与任务参数。
 

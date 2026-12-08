@@ -12,16 +12,6 @@ class Go2ReferenceCfg(BaseConfig):
     """新训练默认；原论文没有本配置所需的 Go2 动作库先验。"""
 
     algorithm = "moe_history"
-    _external_payload_snapshot = False
-
-    def to_dict(self):
-        config = super().to_dict()
-        if not self._external_payload_snapshot:
-            config.pop("payload")
-            for name in ("embodiment_max_kg", "embodiment_supervision_coef",
-                         "embodiment_dynamics_coef", "embodiment_dynamics_warmup_updates"):
-                config["algo"].pop(name)
-        return config
 
     @dataclass
     class algo(SuperMimicConfig):
@@ -96,29 +86,21 @@ class Go2ReferenceCfg(BaseConfig):
         num_critic_obs = 262
 
     class experiment:
-        """声明策略输入之外的本体相位、接触来源和训练几何模型选项。"""
+        """声明步态相位观测与想象端接触来源。"""
 
         contact_source = "model"  # 想象端默认使用受监督接触概率；height可显式选择足高近似对照。
         actor_phase = True  # 原45维末尾追加sin／cos，相位与步态奖励共用时钟。
-        grounded_world_model = False  # False严格保留原SuperMimic世界模型与特权观测布局。
+
+        grounded_world_model = False
         grounded_foot_scan = True
         grounded_geometry_features = True
         grounded_contact_forces = True
         grounded_dynamic_query = True
-        contact_gate_distance = 0.04  # 接触概率门控距离，单位m。
-        contact_gate_softness = 0.01  # 接触门控sigmoid温度，单位m。
-        contact_friction = 0.8  # 预测切向力摩擦锥系数。
-        contact_force_scale = 100.0  # 归一化接触力单位，单位N。
-        unsupported_event_threshold = 0.3  # touchdown unsupported比例超过阈值时截断策略回报梯度。
-
-    class payload:
-        """记录同项目兼容的负载检查点配置；当前Go2 SuperMimic任务不启用负载随机化。"""
-
-        enabled = False
-        initial_mass_range_kg = (0.0, 5.0)
-        shock_increment_kg = 5.0
-        shock_probability = 0.5
-        shock_steps = (100, 150, 200, 250, 300)
+        contact_gate_distance = 0.04
+        contact_gate_softness = 0.01
+        contact_friction = 0.8
+        contact_force_scale = 100.0
+        unsupported_event_threshold = 0.3  # 设为1关闭事件bootstrap。
 
     class sim:
         """平地和粗糙地形共用的仿真预算；物理步长以秒计。"""
@@ -200,8 +182,6 @@ class Go2ReferenceCfg(BaseConfig):
         stiffness = {"hip": 20.0, "thigh": 20.0, "calf": 40.0}
         damping = {"hip": 1.0, "thigh": 1.0, "calf": 2.0}
         effort_limit = {"hip": 23.7, "thigh": 23.7, "calf": 45.43}
-        # 保留旧快照字段；内置位置执行器不使用直流电机的速度限制。
-        velocity_limit = {"hip": 30.1, "thigh": 30.1, "calf": 20.07}
         armature = {"hip": 0.01, "thigh": 0.01, "calf": 0.01}
         action_scales = {"hip": 0.25, "thigh": 0.5, "calf": 0.5}
         decimation = 4
@@ -238,7 +218,6 @@ class Go2ReferenceCfg(BaseConfig):
         outer_flat_width_m = 20.0
         max_init_level = 0
         curriculum = True
-        curriculum_iterations = 12000  # 保留旧配置字段；行走表现课程不使用该值。
         field_resolution_m = 0.02
         field_half_m = 6.5
         field_cache_dir = "logs/heightfields"
@@ -276,7 +255,6 @@ class Go2ReferenceCfg(BaseConfig):
         """机体系平移及指定HIM奖励；各项先返回奖励率。"""
 
         tracking_linear_frame = "body"
-        body_ang_vel_frame = "body"  # 默认按HIM约束机身系xy角速度；heading可显式用于对照。
         tracking_linear_variance = 0.25
         tracking_angular_variance = 0.25
         pose_tracking_gate = True  # 移动时以实际速度跟踪门控姿态奖励；站立保留原评分。

@@ -2,22 +2,18 @@
 """内容：装配 Go2 SuperMimic 训练器，持久化课程与任务配置快照。"""
 
 from contextlib import contextmanager
-from dataclasses import asdict, fields
+from dataclasses import fields
 import json
-import os
 from pathlib import Path
-from tempfile import TemporaryDirectory
 import time
 
 import torch
 
 from agents.supermimic.config import ExecutionConfig, SuperMimicConfig
-from agents.supermimic.export import export_policy_onnx
 from agents.supermimic.runner import SuperMimicRunner
 from src.config.go2.go2_reference_supermimic_config import Go2ReferenceCfg
 
 from .transition_adapter import make_go2_supermimic_env
-from .deployment import deployment_metadata
 from .world_model import Go2WorldModel
 
 
@@ -32,7 +28,7 @@ def _save_timing(timing, name):
 
 
 def algorithm_config(cfg):
-    """在JSON覆盖后重新执行dataclass验证，把任务侧驱动配置并入算法预算。"""
+    """把任务侧驱动配置并入共享算法配置。"""
     driver = cfg.runner.driver
     values = {field.name: getattr(cfg.algo, field.name) for field in fields(SuperMimicConfig)}
     values.update(driver_frac=driver.frac, expert_frac=driver.expert_frac,
@@ -67,6 +63,17 @@ class Go2SuperMimicRunner(SuperMimicRunner):
         if self.driver is not None or self.expert is not None:
             metrics.update(self._driver_metrics)
         return metrics
+
+    def _metric_columns(self):
+        """一次注册任务全部奖励和设备诊断，回合奖励缺省时保持固定列。"""
+        columns = super()._metric_columns()
+        scalar = torch.zeros((), device=self.device)
+        for name in self.env.cfg.to_dict()["reward"]["scales"]:
+            for prefix in ("task/reward_raw/", "task/reward/", "Reward_Rate/", "Episode_Reward/"):
+                columns[prefix + name] = scalar
+        columns.update(("task/" + name, scalar) for name in (
+            "terrain_level", "tracking_linear_mse", "tracking_angular_mse", "action_rms", "base_height", "fast_yaw"))
+        return columns
 
     def _override_actions(self, action, history, observation):
         """按参考实现从环境尾部切出专家与驱动区，其余环境保留当前策略动作。
@@ -105,35 +112,17 @@ class Go2SuperMimicRunner(SuperMimicRunner):
         if self.expert is not None:
             self.expert.reset(done)
 
+    def _checkpoint_state(self):
+        checkpoint = super()._checkpoint_state()
+        checkpoint["go2_task"] = {"curriculum": self.env.curriculum_state_dict()}
+        return checkpoint
+
     def save(self, path):
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # 先完成两种产物的生成与校验，再发布；导出失败不覆盖上次可用模型和ONNX。
-        with _save_timing(self.timing, "save_total"), TemporaryDirectory(prefix=".checkpoint_", dir=path.parent) as temporary:
-            temporary = Path(temporary)
-            pending = temporary / path.name
-            with _save_timing(self.timing, "checkpoint_prepare"):
-                super().save(pending)
-                checkpoint = torch.load(pending, map_location="cpu", weights_only=False)
-                checkpoint["go2_task"] = {"spec_hash": self.spec.hash, "curriculum": self.env.curriculum_state_dict()}
-                torch.save(checkpoint, pending)
-            with _save_timing(self.timing, "onnx_export"):
-                export_policy_onnx(self.actor, temporary / "policy.onnx", iteration=self.iteration,
-                                   metadata=deployment_metadata(self.env.cfg, spec_hash=self.spec.hash,
-                                                                algorithm=self.config))
-            with _save_timing(self.timing, "checkpoint_publish"):
-                os.replace(pending, path)
-                os.replace(temporary / "policy.onnx", path.parent / "policy.onnx")
+        with _save_timing(self.timing, "save_total"), _save_timing(self.timing, "checkpoint_prepare"):
+            super().save(path)
 
     def load(self, path, *, continue_run=False, reset_critic=False):
-        checkpoint = torch.load(path, map_location="cpu", weights_only=False)
-        task_state = checkpoint.get("go2_task", {})
-        if "curriculum" not in task_state:
-            raise ValueError("Go2 SuperMimic checkpoint task metadata mismatch")
-        if continue_run and (checkpoint.get("spec") != asdict(self.spec)
-                             or task_state.get("spec_hash") != self.spec.hash):
-            raise ValueError("Go2 task or dynamics changed; use an explicit warm start instead of continue_run")
-        super().load(path, continue_run=continue_run, reset_critic=reset_critic)
+        checkpoint = super().load(path, continue_run=continue_run, reset_critic=reset_critic)
         if continue_run:
             self.env.resume_progress(self.iteration)
         return checkpoint
@@ -160,8 +149,7 @@ def make_go2_supermimic_runner(cfg=None, *, device="cpu", log_dir=None, executio
             runner.expert = ActorDriver(cfg.runner.driver.expert_policy, env.task.spec.observation_dim,
                                         env.task.spec.action_dim, runner.device)
         if log_dir is not None:
-            snapshot = {"config": env.cfg.to_dict(), "spec_hash": env.task.spec.hash,
-                        "geometry_hash": env.surface.geometry_hash}
+            snapshot = {"config": env.cfg.to_dict()}
             destination = Path(log_dir)
             destination.mkdir(parents=True, exist_ok=True)
             (destination / "task_config.json").write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")

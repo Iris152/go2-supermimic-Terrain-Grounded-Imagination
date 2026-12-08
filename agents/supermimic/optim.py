@@ -26,12 +26,8 @@ class MuonAdam:
             selected.update(id(layer.weight) for layer in (linears if io else linears[1:-1]))
         muon = [parameter for parameter in model.parameters() if id(parameter) in selected]
         adam = [parameter for parameter in model.parameters() if id(parameter) not in selected and parameter.requires_grad]
-        if not muon or not adam:
-            raise ValueError("MuonAdam requires both Muon matrices and Adam parameters")
         self.capturable = capturable
         self.device = muon[0].device
-        if capturable and (self.device.type != "cuda" or not fused):
-            raise ValueError("Capturable MuonAdam requires CUDA and fused Adam")
         muon_rate = torch.tensor(float(lr), device=self.device) if capturable else lr
         adam_rate = torch.tensor(float(lr), device=self.device) if capturable else lr
         self.muon = torch.optim.Muon(muon, lr=muon_rate, weight_decay=weight_decay, adjust_lr_fn="match_rms_adamw")
@@ -118,8 +114,6 @@ class MuonAdam:
 
     def load_state_dict(self, data):
         """保留当前执行方式和设备 lr 地址，恢复两套优化器的实际学习状态。"""
-        if not isinstance(data, dict) or set(data) != {"muon", "adam"}:
-            raise ValueError("MuonAdam requires a Muon+Adam checkpoint; optimizer types cannot be converted")
         references = [group["lr"] for group in self.param_groups]
         muon_state = {**data["muon"], "param_groups": [{**group, "lr": float(group["lr"])}
                                                      for group in data["muon"]["param_groups"]]}

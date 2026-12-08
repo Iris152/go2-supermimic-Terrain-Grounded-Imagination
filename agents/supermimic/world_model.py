@@ -34,9 +34,6 @@ class RunningNorm(nn.Module):
     def prepare_update(self, values: Tensor, mask: Tensor | None = None) -> NormStatistics:
         """固定形状归约，不读取设备条件，也不修改已有统计。"""
         values = values.reshape(-1, self.mean.numel())
-        if mask is not None and (mask.shape != (values.shape[0],) or mask.dtype != torch.bool
-                                 or mask.device != values.device):
-            raise ValueError("Normalization mask must be boolean [N] on the values device")
         if values.shape[0] == 0:
             return NormStatistics(self.count.new_zeros(()), torch.zeros_like(self.mean), torch.zeros_like(self.var),
                                   torch.ones((), dtype=torch.bool, device=values.device))
@@ -122,6 +119,15 @@ class WorldModel(nn.Module):
     def forward(self, state: TaskState, action: Tensor, recorded_current: TaskState | None = None) -> TaskState:
         inputs = (self.task.model_input(state, action) if recorded_current is None
                   else self.task.supervised_model_input(state, action, recorded_current))
+        delta = self.predict_delta(inputs)
+        physical = self.task.integrate(state, action, delta)
+        return self.task.advance(state, action, physical)
+
+    def predict_delta(self, inputs: Tensor) -> Tensor:
+        """只计算网络残差，供想象和监督共享原有精度与归一化边界。"""
+        return self.output_norm.unnormalize(self.network_output(inputs))
+
+    def network_output(self, inputs: Tensor) -> Tensor:
         normalized = self.input_norm(inputs)
         if self.use_bf16:
             # 仅网络参与混合精度；反归一化及任务状态推进保持 FP32。
@@ -130,10 +136,7 @@ class WorldModel(nn.Module):
             network_delta = network_delta.float()
         else:
             network_delta = self.net(normalized)
-        delta = self.output_norm.unnormalize(network_delta)
-        physical = self.task.integrate(state, action, delta)
-        # 监督推进仍消费命令采样随机数；完整损失编译不得删除这些副作用。
-        return self.task.advance(state, action, physical)
+        return network_delta
 
     def loss(self, window) -> Tensor:
         return self._loss(window) if self._compiled_supervised is None else self._compiled_supervised(window)

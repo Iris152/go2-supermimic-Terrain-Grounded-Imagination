@@ -12,7 +12,7 @@ Go2结构化动力学的数学实现以 [BlinkMimic@d264658 `networks.py:113-209
 
 训练使用 `moe_history`、默认8个专家，检查点格式为 `supermimic_moe_velocity_v1`。本目录作为本项目源码维护，不依赖参考项目的Python运行环境。
 
-各机器人在`src/config/<机器人>/*supermimic_config.py`的`algo`与`runner`段声明实际训练配方；本目录只维护共享字段定义、通用默认、校验与算法实现。CLI显式覆盖已加载配置，新增运行预算不进入任务语义指纹。
+各机器人在`src/config/<机器人>/*supermimic_config.py`的`algo`与`runner`段声明实际训练配方；本目录只维护共享字段定义、通用默认、必要算法约束与算法实现。CLI显式覆盖已加载配置；任务布局由固定语义标识说明，不再生成或比对任务指纹。
 
 CUDA更新执行方式维护在`cuda_graph.py`，由本项目已有独立性能实验迁入。工程依据实读 [BlinkMimic@d264658](https://github.com/fuyichen0725/blinkmimic/blob/d264658d6c9ce61fb52f9f0f8985a369f3ccc409/src/blinkmimic/train.py#L403) 的 `Graphed`、设备学习率及可捕获Adam，以及 [InstantTrack@b9512a9](https://github.com/Huy-Quang-Dao/instantTrack/blob/b9512a96d4e82e6ddea9a6de3b03276888bbcb2c/src/instanttrack/train.py#L455) 的预热与独立捕获流。保留本项目图外采样、归一化校验、全部优化器的非有限梯度跳步、速度监督和护栏，图执行适配本身不迁入参考项目的G1任务、EMA或训练配方，后续Muon接入见下文。默认CUDA开启、CPU使用原执行方式；可用`--cuda-graph False`关闭，配置和限制见[Go2任务说明](../../docs/go2_supermimic.md)。
 
@@ -35,13 +35,13 @@ CUDA更新执行方式维护在`cuda_graph.py`，由本项目已有独立性能�
 - lambda-return 保留参考 `surv[t+1]/clamp(surv[t],1e-6)` 的低存活数值语义；critic 每个 epoch 按 `n//critic_minibatches` 分片，余数按来源丢弃。非有限梯度跳过对应优化器更新；`nonfinite_steps` 依来源统计模型及 actor，critic 另用 `critic_skipped` 记录。非有限日志值省略并报告跳过计数，不改变终端版式。
 - 护栏每50轮判定一次，按来源对发生过任何reset的step求失败绝对数量均值，包含只有超时而跌倒数为0的reset step；没有reset的step不进入分母。依据 MjLab1.6 `manager_based_rl_env.py:434,471,614` 和 `termination_manager.py:95`，每step清空`extras["log"]`，仅reset路径输出终止统计。该值以 `guard/falls_per_reset_step` 记录。
 - `load(path, continue_run=False, reset_critic=False)` 默认热启动并从第0轮重新计时；继续训练保留迭代号。模型形状变化时保留新构造的模型，策略更新推迟至至少1500轮；critic形状变化或显式重置时，actor冻结至策略更新起点之后500轮。只恢复已载入网络的同形状、同类型优化器，Muon权重衰减也须一致；不恢复回放、仿真、RNG、护栏学习率缩放或旧预热排期。
-- MoE检查点和部署格式为 `supermimic_moe_velocity_v1`／`supermimic_moe_velocity_policy_v1`；actor形状不兼容时拒绝热启动。任务语义的继续训练检查由任务装配层负责，普通热启动允许任务语义变化。短流程验证不代表速度跟踪已收敛。
+- MoE检查点和部署格式为 `supermimic_moe_velocity_v1`／`supermimic_moe_velocity_policy_v1`；actor形状不兼容时拒绝热启动。继续训练与普通热启动均允许修改任务配置，不再做任务指纹或全量配置相等性检查；网络权重由 `load_state_dict(strict=True)` 载入。短流程验证不代表速度跟踪已收敛。
 
 盲性边界：部署只输入五帧本体观测，速度由图内网络显式估计；训练用真实速度仅用于监督，不进入actor前向。地形、摩擦和COM等真值仍只用于世界模型与critic。速度标签从真实回放当前状态转换为body系，不使用世界模型想象速度作为标签。外部成绩不代表本组合已验证的效果。
 
 ## 与参考实现的有意差异
 
-- 固定幅度与确定性想象按 [SuperMimic英文v1](../../paper/SuperMimic_2610.28480v1.pdf) §3.1／§3.3、表A.5：通用基础配置的采集噪声`action_noise=0.1`，想象时使用确定性动作；Go2／RI主线采用用户选定的本项目消融配方，动作缩放前标准差为0.3。回放保存执行动作；想象仅重采样观测噪声，不加动作探索噪声，也不创建幅度参数或探索critic。参考 [zita-ch/supermimic_vibed@0525a23](https://github.com/zita-ch/supermimic_vibed/blob/0525a23a2dcfa61f8543f98b84c075fe66d9d286/supermimic/train.py#L267)，交叉核对 [Motphys/Uni-SuperMimic@ac19b73](https://github.com/Motphys/Uni-SuperMimic/blob/ac19b73a4f919fb2ea37dbad860b012315497139/src/unisupermimic/rl/algos/supermimic/learner.py#L380)。两者为G1参考动作跟踪，仍保留本项目现有动作与环境接口，不据此推断四足盲速度任务的训练效果。主线只接受当前固定高斯采集与确定性想象配置；已删除旧策略快照迁移、退休字段吞掉及历史指纹常量，旧格式明确拒绝。
+- 固定幅度与确定性想象按 [SuperMimic英文v1](../../paper/SuperMimic_2610.28480v1.pdf) §3.1／§3.3、表A.5：通用基础配置的采集噪声`action_noise=0.1`，想象时使用确定性动作；Go2／RI主线采用用户选定的本项目消融配方，动作缩放前标准差为0.3。回放保存执行动作；想象仅重采样观测噪声，不加动作探索噪声，也不创建幅度参数或探索critic。参考 [zita-ch/supermimic_vibed@0525a23](https://github.com/zita-ch/supermimic_vibed/blob/0525a23a2dcfa61f8543f98b84c075fe66d9d286/supermimic/train.py#L267)，交叉核对 [Motphys/Uni-SuperMimic@ac19b73](https://github.com/Motphys/Uni-SuperMimic/blob/ac19b73a4f919fb2ea37dbad860b012315497139/src/unisupermimic/rl/algos/supermimic/learner.py#L380)。两者为G1参考动作跟踪，仍保留本项目现有动作与环境接口，不据此推断四足盲速度任务的训练效果。主线维护当前固定高斯采集与确定性想象配置；已删除旧策略快照迁移、退休字段吞掉及历史指纹常量，旧布局不提供兼容路径。
 - 用户指定Go2／RI新训练启用`collect_det_frac=0.25`，其余探索环境保留固定高斯。依据为[allmimic@cb334ff6的采集及推荐配方](https://github.com/Shimingyi/allmimic/blob/cb334ff674b2f57248f33f8c21b7fb526fbdf8cc/allmimic/train.py#L399)，只借鉴动作噪声置零机制；本项目按地形类别分层、最大余数分配全局名额并在组内等距选择，替换来源的前段连续选择。分组固定，Go2／RI任务侧默认额外关闭站立命令环境的动作噪声，切回移动恢复原加噪资格；观测噪声和物理随机化沿用原配置；共享基础配置保持0。分组仅作用于真实采集，想象目标不变；尚未验证该分组的四足训练收益。
 - 参考 `supermimic/train.py` 是单文件 `Trainer`，把采集、模型拟合与策略改进合在一起；本项目按 `AGENTS.md` 分层，任务 MDP 留在 `src/tasks/`，算法留在本目录，仅对齐模块名与职责。
 - 世界模型只学习记录物理转移，不学习奖励头或失败头；奖励与软失败由任务侧解析给出。

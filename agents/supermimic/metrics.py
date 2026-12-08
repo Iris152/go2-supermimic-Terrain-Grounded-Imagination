@@ -166,6 +166,23 @@ class MetricWindow:
         self._counts.zero_()
         self._bad.zero_()
 
+    def register_columns(self, columns, *, optional=()):
+        """预注册固定顺序和类型；缺省设备列保留无效槽，避免首次回合结束时扩列。"""
+        names = tuple(columns)
+        self._names.extend(names)
+        self._zeros.update((name, torch.zeros_like(value)) for name, value in columns.items())
+        self._mask_defaults.update((name, (self._false.view(()), self._true.view(()))) for name in names)
+        self._optional.update(optional)
+        padding = self._totals.new_zeros(len(names))
+        self._totals = torch.cat((self._totals, padding))
+        self._counts = torch.cat((self._counts, padding))
+        self._bad = torch.cat((self._bad, padding.bool()))
+        modes = [_metric_reduction(name) for name in self._names]
+        self._last = torch.tensor([mode == "last" for mode in modes], device=self.device)
+        self._mean = torch.tensor([mode in {"mean", "weighted"} for mode in modes], device=self.device)
+        self._weighted = torch.tensor([mode == "weighted" for mode in modes], device=self.device)
+        self._filter = torch.tensor([name in self._optional for name in self._names], device=self.device)
+
     @torch.no_grad()
     def add(self, metrics, *, optional=(), validity=None):
         validity = validity if validity is not None else {}
@@ -208,20 +225,7 @@ class MetricWindow:
         new_names = [name for name in device_values if name not in self._zeros]
         new_optional = self._optional | optional
         if new_names or new_optional != self._optional:
-            self._names.extend(new_names)
-            self._zeros.update((name, torch.zeros_like(device_values[name])) for name in new_names)
-            # 每列视图仅建立一次；对象独立以保持编译输入别名约定，底层标志只读共享。
-            self._mask_defaults.update((name, (self._false.view(()), self._true.view(()))) for name in new_names)
-            self._optional = new_optional
-            padding = self._totals.new_zeros(len(new_names))
-            self._totals = torch.cat((self._totals, padding))
-            self._counts = torch.cat((self._counts, padding))
-            self._bad = torch.cat((self._bad, padding.bool()))
-            modes = [_metric_reduction(name) for name in self._names]
-            self._last = torch.tensor([mode == "last" for mode in modes], device=self.device)
-            self._mean = torch.tensor([mode in {"mean", "weighted"} for mode in modes], device=self.device)
-            self._weighted = torch.tensor([mode == "weighted" for mode in modes], device=self.device)
-            self._filter = torch.tensor([name in self._optional for name in self._names], device=self.device)
+            self.register_columns({name: device_values[name] for name in new_names}, optional=new_optional)
         if not self._names:
             return
         values, masks = [], []
