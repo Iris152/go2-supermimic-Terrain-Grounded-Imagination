@@ -67,3 +67,7 @@ class SuperMimicTrainConfig:
     """任务参数JSON或runner的task_config.json快照，可覆盖网络与学习预算。"""
     model_only: bool | None = None
     """True只拟合世界模型；新训练默认False，续训默认保持原快照模式。"""
+    likelihood_ratio_coef: float | None = None
+    """覆盖想象期 TGI likelihood-ratio 策略梯度系数，零时关闭分数项。"""
+    imagination_action_noise: float | None = None
+    """覆盖仅想象期动作采样标准差，单位为动作缩放前单位。"""

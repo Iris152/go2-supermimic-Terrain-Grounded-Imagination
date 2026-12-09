@@ -10,7 +10,7 @@ from torch import nn
 
 from .compilation import compile_kernel
 from .config import ExecutionConfig
-from .imagine import Imagination
+from .imagine import Imagination, likelihood_ratio_loss
 from .optim import MuonAdam
 
 
@@ -215,19 +215,31 @@ class Learner:
                     weight = (end - start) / batch
                     part = seed.index(slice(start, end))
                     data = self.imagination.rollout(part)
-                    targets = self.imagination.lambda_returns(data)
+                    targets, start_values = self.imagination.lambda_returns(data)
                     control_loss = -data.objective.mean()
+                    score_loss = control_loss.new_zeros(())
+                    advantage_std = control_loss.new_zeros(())
+                    log_probability_mean = control_loss.new_zeros(())
+                    if cfg.likelihood_ratio_coef > 0:
+                        advantages = targets - start_values
+                        score_loss, _ = likelihood_ratio_loss(
+                            data.log_probabilities, advantages, data.survivals[:, :-1],
+                            cfg.likelihood_ratio_coef)
+                        advantage_std = advantages.std(unbiased=False)
+                        log_probability_mean = data.log_probabilities.detach().mean()
                     _, velocity = self.actor.encode(part.history)
                     target_velocity = self.task.body_linear_velocity(part.state).detach()
                     velocity_error = (velocity - target_velocity).square()
                     velocity_loss = velocity_error.mean()
-                    loss = control_loss + cfg.velocity_loss_coef * velocity_loss
+                    loss = control_loss + cfg.velocity_loss_coef * velocity_loss + score_loss
                     (loss * weight).backward()
                     feature_batches.append(data.features[:, :-1].flatten(0, 1).detach())
                     target_batches.append(targets.flatten().detach())
                     velocity_mse_axes += velocity_error.detach().mean(0) * weight
                     values = {"control_loss": control_loss.detach(), "velocity_loss": velocity_loss.detach(),
-                              "actor_loss": loss.detach(),
+                              "actor_loss": loss.detach(), "likelihood_ratio_loss": score_loss.detach(),
+                              "likelihood_ratio_advantage_std": advantage_std,
+                              "likelihood_ratio_log_probability": log_probability_mean,
                               "imagination/survival_h": data.survival.detach().mean(),
                               "imagination/discounted_reward": data.discounted_reward.detach().mean(),
                               "imagination/bootstrap": data.bootstrap.detach().mean(),
@@ -235,7 +247,8 @@ class Learner:
                               "imagination/gradient_cut_share": data.gradient_cut_share}
                     for name, value in values.items():
                         metrics[name] = metrics.get(name, 0) + value * weight
-                    del data, targets, loss, control_loss, velocity_loss, velocity_error, velocity, target_velocity, values, part
+                    del data, targets, start_values, loss, control_loss, score_loss, velocity_loss, velocity_error, velocity
+                    del target_velocity, values, part
                 metrics["velocity_rmse"] = velocity_mse_axes.mean().sqrt()
                 for axis, value in zip(("x", "y", "z"), velocity_mse_axes.sqrt()):
                     metrics[f"velocity_rmse_{axis}"] = value

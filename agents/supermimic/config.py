@@ -2,6 +2,7 @@
 """内容：声明混合专家历史策略的训练预算、预热排期和显式资源覆盖参数。"""
 
 from dataclasses import dataclass
+import math
 
 
 RUNNER_RUNTIME_FIELDS = ("max_iterations", "save_interval", "log_interval", "imag_microbatch",
@@ -56,6 +57,8 @@ class SuperMimicConfig:
     moe_hidden: tuple[int, ...] = (512, 256, 128)
     moe_latent_dim: int = 32
     velocity_loss_coef: float = 1.0  # 同时刻机身系xyz线速度MSE的权重，潜特征维度不包含这3维。
+    likelihood_ratio_coef: float = 0.0  # TGI 式条件高斯分数梯度。
+    imagination_action_noise: float = 0.0  # 独立控制想象动作采样，单位为动作缩放前单位。
     learning_rate: float = 2e-4
     actor_lr_scale: float = 1.0
     actor_optimizer: str = "adam"  # muon_adam将策略全部Linear权重交给Muon，其余参数使用Adam。
@@ -95,3 +98,9 @@ class SuperMimicConfig:
             raise ValueError("Replay fractions must be nonnegative and sum to at most one")
         if min(self.driver_frac, self.expert_frac) < 0 or self.driver_frac + self.expert_frac > 1:
             raise ValueError("Driver and expert fractions must be nonnegative and sum to at most one")
+        if not math.isfinite(self.likelihood_ratio_coef) or self.likelihood_ratio_coef < 0:
+            raise ValueError("likelihood_ratio_coef must be finite and nonnegative")
+        if not math.isfinite(self.imagination_action_noise) or self.imagination_action_noise < 0:
+            raise ValueError("imagination_action_noise must be finite and nonnegative")
+        if self.likelihood_ratio_coef > 0 and self.imagination_action_noise == 0:
+            raise ValueError("likelihood-ratio training requires positive imagination_action_noise")

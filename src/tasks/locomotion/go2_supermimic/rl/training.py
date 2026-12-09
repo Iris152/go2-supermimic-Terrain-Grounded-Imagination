@@ -49,6 +49,10 @@ def _resolve_task_config(task_id: str, args: SuperMimicTrainConfig):
     for field, value in (("num_envs", args.num_envs), ("seed", args.seed)):
         if value is not None:
             setattr(cfg.env, field, value)
+    for field in ("likelihood_ratio_coef", "imagination_action_noise"):
+        value = getattr(args, field)
+        if value is not None:
+            setattr(cfg.algo, field, value)
     if args.model_only is not None or resume is None:
         enabled = not bool(args.model_only)
         cfg.runner.enable_control_updates = enabled

@@ -194,7 +194,8 @@ class SuperMimicRunner:
     @staticmethod
     def _policy_metric_names():
         """控制预热与正式更新使用相同的可选指标列。"""
-        return {"control_loss", "velocity_loss", "actor_loss", "imagination/survival_h",
+        return {"control_loss", "velocity_loss", "actor_loss", "likelihood_ratio_loss",
+                "likelihood_ratio_advantage_std", "likelihood_ratio_log_probability", "imagination/survival_h",
                 "imagination/discounted_reward", "imagination/bootstrap", "imagination/reward", "imagination/gradient_cut_share",
                 "velocity_rmse", "velocity_rmse_x", "velocity_rmse_y", "velocity_rmse_z",
                 "control_grad_norm", "critic_loss", "control_skipped", "critic_skipped",
@@ -209,7 +210,9 @@ class SuperMimicRunner:
         precise = torch.zeros((), dtype=torch.float64, device=self.device)
         columns = {name: scalar for name in (
             "real_reward", "failures", "timeouts", "episode/completed", "wm_loss", "wm_grad_norm", "wm_valid_steps",
-            "control_loss", "velocity_loss", "actor_loss", "imagination/survival_h", "imagination/discounted_reward",
+            "control_loss", "velocity_loss", "actor_loss", "likelihood_ratio_loss",
+            "likelihood_ratio_advantage_std", "likelihood_ratio_log_probability",
+            "imagination/survival_h", "imagination/discounted_reward",
             "imagination/bootstrap", "imagination/reward", "imagination/gradient_cut_share", "velocity_rmse", "velocity_rmse_x", "velocity_rmse_y",
             "velocity_rmse_z", "control_grad_norm", "critic_loss", "control_skipped", "wm_skipped")}
         columns.update((name, integer) for name in (
